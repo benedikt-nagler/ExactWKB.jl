@@ -49,6 +49,9 @@ endpoints(c::SpectralCycle) = (c.left, c.right)
 Base.:(==)(a::SpectralCycle, b::SpectralCycle) =
     a.kind == b.kind && a.left == b.left && a.right == b.right && a.contour == b.contour
 
+Base.hash(c::SpectralCycle, h::UInt) =
+    hash(c.contour, hash(c.right, hash(c.left, hash(c.kind, hash(:SpectralCycle, h)))))
+
 # real polynomial potential guard (scope: real potentials, real spectra)
 function _require_real_potential(prob::SchrodingerProblem, what)
     all(x -> isreal(x) || iszero(imag(x)), prob.v_coeffs) && isreal(prob.energy) ||

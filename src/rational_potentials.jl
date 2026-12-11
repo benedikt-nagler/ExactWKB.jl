@@ -36,12 +36,18 @@ struct RationalProblem{T} <: AbstractSchrodingerProblem
                 "order 2 (a puncture) and ≥ 3 (irregular) are supported"))
         end
         # the numerator must not vanish at a pole, or the true order is lower
-        scale = maximum(abs, n; init = one(real(T)))
+        exact_T = T <: Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
         for (j, p) in enumerate(poles)
-            abs(_horner(n, p)) > sqrt(eps(float(real(one(T))))) * scale ||
-                throw(InvalidPotential(
-                    "the numerator vanishes at pole $j (z = $p), so its order is " *
-                    "not the declared $(pole_orders[j])"))
+            val = _horner(n, p)
+            vanishes = if exact_T
+                iszero(val)
+            else
+                scale = sum(abs(n[k]) * abs(p)^(k - 1) for k in eachindex(n); init = one(real(T)))
+                abs(val) <= sqrt(eps(float(real(one(T))))) * max(scale, one(real(T)))
+            end
+            vanishes && throw(InvalidPotential(
+                "the numerator vanishes at pole $j (z = $p), so its order is " *
+                "not the declared $(pole_orders[j])"))
         end
         e = (length(n) - 1) - sum(pole_orders; init = 0)
         e ≥ -1 || throw(InvalidPotential(
@@ -175,8 +181,8 @@ needs no cancellation.
 """
 function q_derivative_at(prob::RationalProblem, z)
     n = _horner(prob.n_coeffs, z)
-    dn = _horner(_poly_derivative(prob.n_coeffs), z)
-    s = zero(n) * zero(z)
+    dn = _horner_deriv(prob.n_coeffs, z)
+    s = zero(n / (one(z) + one(eltype(prob.poles))))
     for (p, m) in zip(prob.poles, prob.pole_orders)
         s += m / (z - p)
     end
@@ -233,3 +239,6 @@ end
 Base.:(==)(p::RationalProblem, q::RationalProblem) =
     p.var == q.var && p.n_coeffs == q.n_coeffs && p.poles == q.poles &&
     p.pole_orders == q.pole_orders
+
+Base.hash(p::RationalProblem, h::UInt) =
+    hash(p.pole_orders, hash(p.poles, hash(p.n_coeffs, hash(p.var, hash(:RationalProblem, h)))))

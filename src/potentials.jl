@@ -3,10 +3,23 @@
 # ascending order; the energy is a separate scalar so `with_energy` is cheap and the
 # family {Q_E} is one object. Exact coefficient types (Rational, Int) are first-class.
 
-# Horner evaluation of a coefficient vector (ascending) at `z`, promoting to the join
-# of the coefficient and argument types. Mirrors Resurgence's FormalSeries.evaluate.
-function _horner(coeffs, z)
-    foldr((c, acc) -> c + z * acc, coeffs; init = zero(first(coeffs)) * zero(z))
+# Non-allocating Horner evaluation of p(z) and p'(z) for ascending coefficients.
+@inline function _horner(coeffs::AbstractVector, z)
+    acc = zero(first(coeffs)) * zero(z)
+    @inbounds for i in lastindex(coeffs):-1:firstindex(coeffs)
+        acc = coeffs[i] + z * acc
+    end
+    return acc
+end
+
+@inline function _horner_deriv(coeffs::AbstractVector, z)
+    n = length(coeffs)
+    n < 2 && return zero(first(coeffs)) * zero(z)
+    acc = zero(first(coeffs)) * zero(z)
+    @inbounds for k in (n - 1):-1:1
+        acc = k * coeffs[k + 1] + z * acc
+    end
+    return acc
 end
 
 """
@@ -74,6 +87,7 @@ struct SchrodingerProblem{T} <: AbstractSchrodingerProblem
     v_coeffs::Vector{T}
     energy::T
     var::Symbol
+    q_coeffs::Vector{T}
 
     function SchrodingerProblem{T}(v_coeffs::Vector{T}, energy::T,
                                    var::Symbol) where {T}
@@ -85,7 +99,7 @@ struct SchrodingerProblem{T} <: AbstractSchrodingerProblem
         (last_nz === nothing || last_nz < 2) &&
             throw(InvalidPotential("Q = V − E is constant (degree < 1); no turning " *
                                    "points and no WKB problem"))
-        new{T}(copy(v_coeffs), energy, var)
+        new{T}(copy(v_coeffs), energy, var, q[1:last_nz])
     end
 end
 
@@ -102,11 +116,7 @@ end
 Coefficients of ``Q = V − E`` in ascending order, with trailing zeros trimmed so the
 length is `degree(prob) + 1`.
 """
-function q_coefficients(prob::SchrodingerProblem)
-    q = copy(prob.v_coeffs)
-    q[1] -= prob.energy
-    q[1:findlast(!iszero, q)]
-end
+q_coefficients(prob::SchrodingerProblem) = copy(prob.q_coeffs)
 
 """
     energy(prob::SchrodingerProblem) -> Number
@@ -120,7 +130,7 @@ energy(prob::SchrodingerProblem) = prob.energy
 
 Degree of the polynomial ``Q = V − E`` (≥ 1 by construction).
 """
-degree(prob::SchrodingerProblem) = length(q_coefficients(prob)) - 1
+degree(prob::SchrodingerProblem) = length(prob.q_coeffs) - 1
 
 """
     variable(prob::SchrodingerProblem) -> Symbol
@@ -145,18 +155,14 @@ end
 
 Evaluate ``Q(z) = V(z) − E`` by Horner, promoting to `typeof(z)`.
 """
-(prob::SchrodingerProblem)(z) = _horner(q_coefficients(prob), z)
+(prob::SchrodingerProblem)(z) = _horner(prob.q_coeffs, z)
 
 """
     q_derivative_at(prob::SchrodingerProblem, z) -> Number
 
 Evaluate ``Q′(z)`` by Horner on the differentiated coefficient vector.
 """
-function q_derivative_at(prob::SchrodingerProblem, z)
-    q = q_coefficients(prob)
-    length(q) < 2 && return zero(first(q)) * zero(z)
-    _horner(_poly_derivative(q), z)
-end
+q_derivative_at(prob::SchrodingerProblem, z) = _horner_deriv(prob.q_coeffs, z)
 
 """
     q_taylor_at(prob::SchrodingerProblem, z0) -> Vector
@@ -170,7 +176,7 @@ coefficient type and `z0` are (`Rational`, `Integer`). This is how the leading
 coefficient ``c_m`` of a turning point of order `m` is read off - the datum that
 sets its Stokes-ray directions (see [`stokes_graph`](@ref)).
 """
-q_taylor_at(prob::SchrodingerProblem, z0) = _taylor_shift(q_coefficients(prob), z0)
+q_taylor_at(prob::SchrodingerProblem, z0) = _taylor_shift(prob.q_coeffs, z0)
 
 # -- the generic interface the Stokes-geometry layer reads --------------------------
 #
@@ -179,9 +185,9 @@ q_taylor_at(prob::SchrodingerProblem, z0) = _taylor_shift(q_coefficients(prob), 
 # `z → ∞`. Together they fix the asymptotic Stokes directions and the escape mass.
 # `n_finite_poles` is 0 for a polynomial problem; see `src/rational_potentials.jl`.
 
-_turning_polynomial(prob::SchrodingerProblem) = q_coefficients(prob)
+_turning_polynomial(prob::SchrodingerProblem) = prob.q_coeffs
 _infinity_exponent(prob::SchrodingerProblem) = degree(prob)
-_infinity_coefficient(prob::SchrodingerProblem) = last(q_coefficients(prob))
+_infinity_coefficient(prob::SchrodingerProblem) = last(prob.q_coeffs)
 n_finite_poles(prob::AbstractSchrodingerProblem) = 0
 
 """
@@ -218,3 +224,6 @@ end
 
 Base.:(==)(p::SchrodingerProblem, q::SchrodingerProblem) =
     p.var == q.var && p.energy == q.energy && p.v_coeffs == q.v_coeffs
+
+Base.hash(p::SchrodingerProblem, h::UInt) =
+    hash(p.v_coeffs, hash(p.energy, hash(p.var, hash(:SchrodingerProblem, h))))

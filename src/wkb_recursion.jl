@@ -8,7 +8,7 @@
 # no rational-function field, hence no gcd, so the BigFloat ring stays numerically
 # safe. u² = Q is reduced on every multiply; ε only ever moves between 0 and 1.
 
-import AbstractAlgebra as AA
+# ExactWKB.jl already imports AbstractAlgebra as AA in turning_points.jl.
 
 # exactness trait (local; mirrors Resurgence's _is_exact_type without depending on it)
 _exact_coeff(::Type{<:Union{Integer,Rational}}) = true
@@ -75,13 +75,13 @@ holds `S₋₁ … S_order` as internal `RiccatiTerm`s over an AbstractAlgebra r
 `QQ` or `BigFloat` `RealField`, per `arithmetic`). Build with [`wkb_expansion`](@ref);
 extract with [`evaluate_s_odd`](@ref) / [`s_odd_terms`](@ref).
 """
-struct WKBExpansion{P}
-    prob::SchrodingerProblem
+struct WKBExpansion{P, S<:SchrodingerProblem, B}
+    prob::S
     order::Int
     arithmetic::Symbol
     Q::P
     Qp::P
-    br::Any
+    br::B
     s::Vector{RiccatiTerm{P}}   # s[m + 2] == S_m, for m in -1:order
 end
 
@@ -136,7 +136,7 @@ function wkb_expansion(prob::SchrodingerProblem; order::Integer = 10,
         acc = _add_term(acc, _deriv_term(Sm(m), Q, Qp, br), Q)   # + S_m′
         s[m + 3] = _div_2u_term(_scale_term(acc, -1, br), br)    # S_{m+1}
     end
-    WKBExpansion{P}(prob, order, mode, Q, Qp, br, s)
+    WKBExpansion{P, typeof(prob), typeof(br)}(prob, Int(order), mode, Q, Qp, br, s)
 end
 
 # -- parameter derivatives ---------------------------------------------------------
@@ -161,8 +161,8 @@ potential: holds `∂S₋₁ … ∂S_order` as internal `RiccatiTerm`s over the
 Build with [`wkb_derivative`](@ref); [`wkb_period`](@ref) and
 [`voros_symbol`](@ref) then integrate it exactly as they do a `WKBExpansion`.
 """
-struct WKBDerivative{P}
-    w::WKBExpansion{P}
+struct WKBDerivative{P, S<:SchrodingerProblem, B}
+    w::WKBExpansion{P, S, B}
     wrt::Symbol
     index::Int
     D::P                          # ∂_λ Q
@@ -180,8 +180,8 @@ Exact: the recursion is differentiated, not the code that evaluates it, so each
 `∂S_m` is again a rational function of the same shape and is integrated by
 [`wkb_period`](@ref) over the same contour and branch table as `S_m`.
 """
-function wkb_derivative(w::WKBExpansion{P}; wrt::Symbol = :energy,
-                        index::Integer = 0) where {P}
+function wkb_derivative(w::WKBExpansion{P, S, B}; wrt::Symbol = :energy,
+                        index::Integer = 0) where {P, S, B}
     R = AA.parent(w.Q)
     br = w.br
     if wrt === :energy
@@ -217,7 +217,7 @@ function wkb_derivative(w::WKBExpansion{P}; wrt::Symbol = :energy,
         corr = RiccatiTerm(s1.num * D * br(-1 // 2), s1.q_pow + 1, s1.sqrt_pow)
         ds[m + 3] = _add_term(main, corr, Q)
     end
-    WKBDerivative{P}(w, wrt, index, D, ds)
+    WKBDerivative{P, S, B}(w, wrt, Int(index), D, ds)
 end
 
 order(dw::WKBDerivative) = dw.w.order
@@ -233,7 +233,15 @@ _wkb_prob(dw::WKBDerivative) = dw.w.prob
 # numerator coefficients of S_m as plain Julia numbers (ascending), AA-free
 function _numerator_coeffs(term::RiccatiTerm)
     d = AA.degree(term.num)
-    d < 0 ? [] : [AA.coeff(term.num, i) for i in 0:d]
+    T = typeof(AA.coeff(term.num, 0))
+    d < 0 ? T[] : T[AA.coeff(term.num, i) for i in 0:d]
+end
+
+# Extract a flat Complex{F} coefficient vector once before quadrature loops.
+function _term_num_coeffs(term::RiccatiTerm, ::Type{F}) where {F<:AbstractFloat}
+    d = AA.degree(term.num)
+    d < 0 && return Complex{F}[zero(Complex{F})]
+    Complex{F}[Complex{F}(AA.coeff(term.num, i)) for i in 0:d]
 end
 
 # Horner evaluation of an AA polynomial at a Julia complex z (→ Complex{F})
@@ -250,6 +258,12 @@ end
 function _eval_term(term::RiccatiTerm, z::Complex{F}, Qz, u) where {F}
     v = _poly_eval(term.num, z)
     term.sqrt_pow == 1 ? v * u / Qz^term.q_pow : v / Qz^term.q_pow
+end
+
+@inline function _eval_term_flat(num_coeffs::Vector{Complex{F}}, q_pow::Int,
+                                 sqrt_pow::Int, z::Complex{F}, Qz, u) where {F}
+    v = _horner(num_coeffs, z)
+    sqrt_pow == 1 ? v * u / Qz^q_pow : v / Qz^q_pow
 end
 
 # -- public extraction -------------------------------------------------------------
@@ -285,9 +299,12 @@ tracked from elsewhere (used by [`period_integral`](@ref)).
 """
 function evaluate_s_odd(w::WKBExpansion, z::Number; branch::Integer = 1,
                         sqrt_q = nothing)
+    (branch == 1 || branch == -1) ||
+        throw(Resurgence.InvalidArgument("branch must be ±1, got $branch"))
     F = typeof(float(real(z)))
     zc = Complex{F}(z)
     Qz = w.prob(zc)
+    iszero(Qz) && throw(ContourError("cannot evaluate WKB expansion at turning point z = $z"))
     u = sqrt_q === nothing ? branch * sqrt(Qz) : sqrt_q
     coeffs = zeros(Complex{F}, w.order + 2)                # m = -1 … order
     for m in -1:2:w.order

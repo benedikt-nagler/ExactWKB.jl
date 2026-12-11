@@ -29,7 +29,8 @@ function _wrap(θ)
 end
 
 # the float type carried by a contour / turning-point list
-_contour_float(::Type{Complex{F}}) where {F} = F
+_contour_float(::Type{Complex{F}}) where {F<:AbstractFloat} = F
+_contour_float(::Type{Complex{T}}) where {T<:Real} = BigFloat
 _contour_float(::Type{F}) where {F<:AbstractFloat} = F
 _contour_float(::Type{<:Real}) = BigFloat
 _contour_float(v::AbstractVector) = _contour_float(eltype(v))
@@ -136,33 +137,112 @@ not single-valued), throws [`ContourError`](@ref). Precision follows the contour
 float type. `atol` and `rtol` control quadrature only.
 An unmet quadrature error target raises [`ContourError`](@ref).
 """
-function period_integral(prob::AbstractSchrodingerProblem, contour::AbstractVector;
-                         closed::Bool = true, rtol = nothing, atol = nothing, maxevals::Integer = 10^6)
+# Prepared contour + branch-tracking table, reusable across orders in voros_symbol.
+struct _PreparedContour{F<:AbstractFloat}
+    verts::Vector{Complex{F}}
+    K::Int
+    S::Vector{F}
+    PA::Vector{F}
+    UW::Vector{F}
+    Δ::F
+end
+
+function _prepare_contour(prob::AbstractSchrodingerProblem, contour::AbstractVector,
+                          closed::Bool)
     F = _contour_float(_as_complex.(contour))
     verts = Complex{F}[_as_complex(z) for z in contour]
     length(verts) >= 2 || throw(ContourError("contour needs at least two vertices"))
     all(isfinite, verts) || throw(ContourError("contour vertices must be finite"))
     closed && push!(verts, verts[1])
     K = length(verts) - 1
-    K ≥ 1 || throw(ContourError("contour needs ≥ 2 vertices"))
     geom_tol = _period_atol(prob, verts, F)
     S, PA, UW, Δ = _branch_table(prob, verts, K, geom_tol)
-    if closed && isodd(round(Int, Δ / (2π)))
+    if closed && isodd(round(Int, Δ / (2 * F(π))))
         throw(ContourError("closed contour encloses an odd number of turning points; " *
                            "√Q is not single-valued around it (branch ambiguity)"))
     end
-    function f(s)
-        u, _, _, dz = _sqrt_Q(prob, s, S, PA, UW, verts, K)
-        u * dz
-    end
+    return _PreparedContour{F}(verts, K, S, PA, UW, Δ)
+end
+
+# Continuous √Q on segment k at local parameter t ∈ [0, 1], unwrapping against the branch table.
+@inline function _sqrt_Q_seg(prob, k::Int, t, z0, dz, S, PA, UW, K::Int)
+    z = z0 + t * dz
+    Q = prob(z)
+    s = (oftype(t, k - 1) + t) / K
+    i = clamp(searchsortedlast(S, s), 1, length(S))
+    uw = UW[i] + _wrap(angle(Q) - PA[i])
+    sqrt(abs(Q)) * cis(uw / 2), z, Q
+end
+
+# Integrate `seg_integrand(k, t, z0, dz)` over each polygon segment k in 1:K on
+# local t ∈ [0, 1] without vararg-splatting S or risking vertex misclassification.
+# If inter-segment cancellation leaves sum(errs) > max(at, rt * |sum(vals)|),
+# refine the offending segments against the global target.
+function _integrate_segments(seg_integrand, prep::_PreparedContour{F};
+                             rtol = nothing, atol = nothing, maxevals::Integer = 10^6,
+                             err_context::String = "") where {F}
     rt = rtol === nothing ? sqrt(eps(F)) : F(rtol)
     at = atol === nothing ? zero(F) : F(atol)
     isfinite(rt) && isfinite(at) && rt >= 0 && at >= 0 && maxevals > 0 ||
         throw(Resurgence.InvalidArgument("quadrature tolerances must be finite and nonnegative; maxevals must be positive"))
-    val, err = quadgk(f, S...;
-                    rtol = rt, atol = at, maxevals = maxevals, order = _quad_order(F))
-    err <= max(rt * abs(val), at) || throw(ContourError("period quadrature did not reach its requested tolerance"))
-    val
+    K = prep.K
+    verts = prep.verts
+    ord = _quad_order(F)
+    seg_rt = rt / (2 * K)
+    seg_at = at / (2 * K)
+    seg_maxevals = max(Int(cld(maxevals, K)), 1000)
+    vals = Vector{Complex{F}}(undef, K)
+    errs = Vector{F}(undef, K)
+    total_val = zero(Complex{F})
+    total_err = zero(F)
+    for k in 1:K
+        z0 = verts[k]
+        dz = verts[k + 1] - z0
+        v, e = quadgk(t -> seg_integrand(k, t, z0, dz), zero(F), one(F);
+                      rtol = seg_rt, atol = seg_at,
+                      maxevals = seg_maxevals, order = ord)
+        vals[k] = v
+        errs[k] = e
+        total_val += v
+        total_err += e
+    end
+    target = max(rt * abs(total_val), at)
+    for _ in 1:2
+        (total_err <= target || target == 0) && break
+        seg_target = target / (2 * K)
+        total_val = zero(Complex{F})
+        total_err = zero(F)
+        for k in 1:K
+            if errs[k] > seg_target
+                z0 = verts[k]
+                dz = verts[k + 1] - z0
+                v, e = quadgk(t -> seg_integrand(k, t, z0, dz), zero(F), one(F);
+                              rtol = zero(F), atol = seg_target,
+                              maxevals = seg_maxevals, order = ord)
+                vals[k] = v
+                errs[k] = e
+            end
+            total_val += vals[k]
+            total_err += errs[k]
+        end
+        target = max(rt * abs(total_val), at)
+    end
+    if total_err > target
+        suffix = isempty(err_context) ? "" : " ($err_context, estimated error=$total_err, target=$target)"
+        throw(ContourError("period quadrature did not reach its requested tolerance$suffix"))
+    end
+    return total_val
+end
+
+function period_integral(prob::AbstractSchrodingerProblem, contour::AbstractVector;
+                         closed::Bool = true, rtol = nothing, atol = nothing, maxevals::Integer = 10^6)
+    prep = _prepare_contour(prob, contour, closed)
+    K, S, PA, UW = prep.K, prep.S, prep.PA, prep.UW
+    seg_f = (k, t, z0, dz) -> begin
+        u, _, _ = _sqrt_Q_seg(prob, k, t, z0, dz, S, PA, UW, K)
+        u * dz
+    end
+    _integrate_segments(seg_f, prep; rtol, atol, maxevals)
 end
 
 # Ledger item 2: a frozen contour is exact only around a closed cycle.
@@ -172,6 +252,23 @@ _require_closed_for_derivative(::WKBDerivative, closed) =
         "a parameter derivative is taken at frozen contour, which is exact only for a " *
         "closed cycle; on an open contour the turning-point endpoints move with the " *
         "parameter and the dropped boundary term is not small"))
+
+function _wkb_period_prepared(w::Union{WKBExpansion,WKBDerivative},
+                              prep::_PreparedContour{F}, m::Integer;
+                              rtol = nothing, atol = nothing,
+                              maxevals::Integer = 10^6) where {F}
+    prob = _wkb_prob(w)
+    term = _s_term(w, m)
+    num_coeffs = _term_num_coeffs(term, F)
+    q_pow = term.q_pow
+    sqrt_pow = term.sqrt_pow
+    K, S, PA, UW = prep.K, prep.S, prep.PA, prep.UW
+    seg_f = (k, t, z0, dz) -> begin
+        u, z, Q = _sqrt_Q_seg(prob, k, t, z0, dz, S, PA, UW, K)
+        _eval_term_flat(num_coeffs, q_pow, sqrt_pow, z, Q, u) * dz
+    end
+    _integrate_segments(seg_f, prep; rtol, atol, maxevals, err_context = "m=$m")
+end
 
 """
     wkb_period(w::WKBExpansion, contour, m; closed = true) -> Complex
@@ -189,34 +286,8 @@ function wkb_period(w::Union{WKBExpansion,WKBDerivative}, contour::AbstractVecto
     -1 ≤ m ≤ order(w) ||
         throw(Resurgence.InvalidArgument("m must be in -1:$(order(w)), got $m"))
     _require_closed_for_derivative(w, closed)
-    prob = _wkb_prob(w)
-    F = _contour_float(_as_complex.(contour))
-    verts = Complex{F}[_as_complex(z) for z in contour]
-    length(verts) >= 2 || throw(ContourError("contour needs at least two vertices"))
-    all(isfinite, verts) || throw(ContourError("contour vertices must be finite"))
-    closed && push!(verts, verts[1])
-    K = length(verts) - 1
-    K >= 1 || throw(ContourError("contour needs at least two vertices"))
-    geom_tol = _period_atol(prob, verts, F)
-    S, PA, UW, Δ = _branch_table(prob, verts, K, geom_tol)
-    if closed && isodd(round(Int, Δ / (2π)))
-        throw(ContourError("closed contour encloses an odd number of turning points; " *
-                           "√Q is not single-valued around it (branch ambiguity)"))
-    end
-    term = _s_term(w, m)
-    function f(s)
-        u, z, Q, dz = _sqrt_Q(prob, s, S, PA, UW, verts, K)
-        _eval_term(term, Complex{F}(z), Q, u) * dz
-    end
-    rt = rtol === nothing ? sqrt(eps(F)) : F(rtol)
-    at = atol === nothing ? zero(F) : F(atol)
-    isfinite(rt) && isfinite(at) && rt >= 0 && at >= 0 && maxevals > 0 ||
-        throw(Resurgence.InvalidArgument("quadrature tolerances must be finite and nonnegative; maxevals must be positive"))
-    val, err = quadgk(f, S...;
-                    rtol = rt, atol = at, maxevals = maxevals,
-                    order = _quad_order(F))
-    err <= max(rt * abs(val), at) || throw(ContourError("period quadrature did not reach its requested tolerance (m=$m, estimated error=$err, target=$(max(rt*abs(val),at)))"))
-    val
+    prep = _prepare_contour(_wkb_prob(w), contour, closed)
+    _wkb_period_prepared(w, prep, m; rtol, atol, maxevals)
 end
 
 """
@@ -241,31 +312,13 @@ function period_derivative(prob::AbstractSchrodingerProblem, contour::AbstractVe
         "a parameter derivative is taken at frozen contour, which is exact only for a " *
         "closed cycle; on an open contour the turning-point endpoints move with the " *
         "parameter and the dropped boundary term is not small"))
-    F = _contour_float(_as_complex.(contour))
-    verts = Complex{F}[_as_complex(z) for z in contour]
-    length(verts) >= 2 || throw(ContourError("contour needs at least two vertices"))
-    all(isfinite, verts) || throw(ContourError("contour vertices must be finite"))
-    closed && push!(verts, verts[1])
-    K = length(verts) - 1
-    K ≥ 1 || throw(ContourError("contour needs ≥ 2 vertices"))
-    geom_tol = _period_atol(prob, verts, F)
-    S, PA, UW, Δ = _branch_table(prob, verts, K, geom_tol)
-    if closed && isodd(round(Int, Δ / (2π)))
-        throw(ContourError("closed contour encloses an odd number of turning points; " *
-                           "√Q is not single-valued around it (branch ambiguity)"))
-    end
-    function f(s)
-        u, z, _, dz = _sqrt_Q(prob, s, S, PA, UW, verts, K)
+    prep = _prepare_contour(prob, contour, closed)
+    K, S, PA, UW = prep.K, prep.S, prep.PA, prep.UW
+    seg_f = (k, t, z0, dz) -> begin
+        u, z, _ = _sqrt_Q_seg(prob, k, t, z0, dz, S, PA, UW, K)
         dQ(z) / (2 * u) * dz
     end
-    rt = rtol === nothing ? sqrt(eps(F)) : F(rtol)
-    at = atol === nothing ? zero(F) : F(atol)
-    isfinite(rt) && isfinite(at) && rt >= 0 && at >= 0 && maxevals > 0 ||
-        throw(Resurgence.InvalidArgument("quadrature tolerances must be finite and nonnegative; maxevals must be positive"))
-    val, err = quadgk(f, S...;
-                    rtol = rt, atol = at, maxevals = maxevals, order = _quad_order(F))
-    err <= max(rt * abs(val), at) || throw(ContourError("period quadrature did not reach its requested tolerance"))
-    val
+    _integrate_segments(seg_f, prep; rtol, atol, maxevals)
 end
 
 """
@@ -292,7 +345,7 @@ function period_derivative(prob::SchrodingerProblem, contour::AbstractVector;
 end
 
 """
-    encircling_contour(tp1, tp2; margin = nothing, n = 64) -> Vector{Complex}
+    encircling_contour(tp1, tp2; margin = nothing, n = 32) -> Vector{Complex}
 
 A closed elliptical `n`-gon enclosing the two turning points `tp1`, `tp2` (either
 `TurningPoint`s or complex numbers), oriented along their separation. Suitable as the
@@ -302,15 +355,19 @@ separation).
 """
 function encircling_contour(tp1, tp2; margin = nothing, n::Integer = 32)
     z1, z2 = _as_complex(tp1), _as_complex(tp2)
-    F = _contour_float(typeof(z1 + z2 + 0.0im))
-    c = (z1 + z2) / 2
-    d = z2 - z1
+    F = _contour_float(typeof(z1 + z2))
+    c = Complex{F}(z1 + z2) / 2
+    d = Complex{F}(z2 - z1)
     a = abs(d) / 2
     dhat = a ≈ 0 ? complex(one(F)) : d / abs(d)
     perp = im * dhat
     pad = margin === nothing ? (a > 0 ? a / 2 : one(F)) : F(margin)
     rmaj = a + pad
     rmin = pad
-    [Complex{F}(c + rmaj * cos(2π * j / n) * dhat + rmin * sin(2π * j / n) * perp)
-     for j in 0:(n - 1)]
+    out = Vector{Complex{F}}(undef, n)
+    for j in 0:(n - 1)
+        w = cispi(2 * F(j) / n)
+        out[j + 1] = c + rmaj * real(w) * dhat + rmin * imag(w) * perp
+    end
+    return out
 end

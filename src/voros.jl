@@ -24,6 +24,11 @@ struct VorosSymbol{F}
     series::FormalSeries{Complex{F}}
 end
 
+Base.:(==)(a::VorosSymbol, b::VorosSymbol) =
+    a.classical_period == b.classical_period && a.series == b.series
+Base.hash(vs::VorosSymbol, h::UInt) =
+    hash(vs.series, hash(vs.classical_period, hash(:VorosSymbol, h)))
+
 """
     classical_period(vs::VorosSymbol) -> Complex
 
@@ -72,40 +77,23 @@ function voros_symbol(w::Union{WKBExpansion,WKBDerivative}, contour::AbstractVec
                       closed::Bool = true, atol = nothing, rtol = nothing)
     order(w) ≥ 1 ||
         throw(Resurgence.InvalidArgument("voros_symbol needs a WKBExpansion of order ≥ 1"))
-    classical = wkb_period(w, contour, -1; closed, rtol)
+    closed || throw(ContourError(
+        "voros_symbol requires a closed contour (even WKB periods only vanish around closed cycles)"))
+    prep = _prepare_contour(_wkb_prob(w), contour, true)
+    classical = _wkb_period_prepared(w, prep, -1; rtol)
     F = typeof(real(classical))
     rt = rtol === nothing ? sqrt(eps(F)) : F(rtol)
     v = Vector{Complex{F}}(undef, order(w))
-    # Odd periods first, tracking their scale. A pure relative quadrature target is
-    # pathological on a cancelling integral (it exhausts maxevals chasing digits of
-    # zero - as the odd periods do whenever the series truncates, e.g. the harmonic
-    # oscillator), so each also gets an absolute floor at the classical-period scale.
     oddscale = abs(classical)
     for m in 1:2:order(w)
-        v[m] = wkb_period(w, contour, m; closed, rtol = rt, atol = rt * (1 + abs(classical)))
+        v[m] = _wkb_period_prepared(w, prep, m; rtol = rt, atol = rt * (1 + abs(classical)))
         oddscale = max(oddscale, abs(v[m]))
     end
-    # Even periods vanish identically; they are only sanity-checked (below) at ~1e-3
-    # relative to the period scale. Their integrand magnitude is that of the odd
-    # periods - up to O(1e6) at high order - so their atol must track `oddscale`, not
-    # the (often tiny) classical period: an atol tied to |v₋₁| alone makes the
-    # quadrature burn `maxevals` resolving zero to a hopeless precision (the barrier
-    # cycle of a shallow double well, 25 s → 0.1 s once this floor is right).
     evtol = F(1e-3) * (1 + oddscale)
     for m in 2:2:order(w)
-        # Capped eval budget: the high-order 1/Qᵏ integrand has enormous peaks near
-        # the turning points, and adaptive quadrature keeps refining them long past
-        # the point where the (cancelling, ≈ 0) integral is resolved to `evtol`. A
-        # tight cap returns the good rough estimate without the runaway - enough for
-        # the vanishing sanity check, never used as a value.
-        v[m] = wkb_period(w, contour, m; closed, rtol = F(1e-2), atol = evtol,
-                          maxevals = 10^4)
+        v[m] = _wkb_period_prepared(w, prep, m; rtol = F(1e-2), atol = evtol,
+                                    maxevals = 10^5)
     end
-    # The even periods vanish identically (S_even is a total z-derivative of a
-    # single-valued function). We store them as exact zero and assert only that the
-    # computed value is small relative to the period scale - a generous sanity check
-    # (a branch error yields an O(|v₋₁|) even period), not a precision test, since the
-    # high-order 1/Qᵏ integrands are numerically stiff near the turning points.
     tol = atol === nothing ?
           F(1e-3) * (1 + abs(classical) + maximum(abs, v; init = zero(F))) : F(atol)
     for m in 2:2:order(w)
@@ -131,11 +119,11 @@ end
 # Numerical sector rays are explicit. No contour-deformation identity for a noisy
 # finite approximant is assumed. Check tilt/order stability before physical interpretation.
 function _tail_sum(B, r, ħ; theta, side, tilt, rtol)
-    isfinite(tilt) && 0 < tilt < pi/2 || throw(Resurgence.InvalidArgument(
-        "tilt must be finite and lie in (0, pi/2)"))
     T = typeof(float(real(ħ)))
-    value(sign) = laplace_sum(B,r,ħ;θ=T(theta)+sign*T(tilt),rtol)
-    side === :median && return (value(1)+value(-1))/2
+    isfinite(tilt) && 0 < T(tilt) < T(pi) / 2 || throw(Resurgence.InvalidArgument(
+        "tilt must be finite and lie in (0, pi/2)"))
+    value(sign) = laplace_sum(B, r, ħ; θ = T(theta) + sign * T(tilt), rtol)
+    side === :median && return (value(1) + value(-1)) / 2
     value(side === :plus ? 1 : -1)
 end
 
