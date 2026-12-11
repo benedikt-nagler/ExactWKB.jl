@@ -4,6 +4,7 @@
 # at the caller's `setprecision`; float potentials stay in their own precision.
 
 import PolynomialRoots
+import AbstractAlgebra as AA
 
 # The working float type for numerics derived from a coefficient element type:
 # exact coefficients → BigFloat (caller's precision), floats keep their own type.
@@ -45,6 +46,7 @@ order(tp::TurningPoint) = tp.order
 is_simple(tp::TurningPoint) = tp.order == 1
 
 Base.:(==)(s::TurningPoint, t::TurningPoint) = s.z == t.z && s.order == t.order
+Base.hash(t::TurningPoint, h::UInt) = hash(t.order, hash(t.z, hash(:TurningPoint, h)))
 
 # Exact Euclidean arithmetic on the polynomial represented by the input numbers.
 # Floating coefficients are converted to their exact binary rational values.
@@ -73,13 +75,36 @@ function _root_gcd(a, b)
 end
 _root_quotient(a, b) = first(_root_divrem(a, b))
 function _squarefree_parts(q)
-    T = any(c -> !isreal(c), q) ? Complex{Rational{BigInt}} : Rational{BigInt}
-    f = T[isreal(c) ? Rational{BigInt}(real(c)) :
-          complex(Rational{BigInt}(real(c)), Rational{BigInt}(imag(c))) for c in q]
+    if !any(c -> !isreal(c), q)
+        # Use AbstractAlgebra's primitive/subresultant QQ[z] gcd to avoid
+        # exponential BigInt coefficient swell on high-precision floats.
+        R, _ = AA.polynomial_ring(AA.QQ, :z)
+        f = R([AA.QQ(Rational{BigInt}(real(c))) for c in q])
+        c = AA.gcd(f, AA.derivative(f))
+        w = AA.divexact(f, c)
+        out = Tuple{Vector{Rational{BigInt}}, Int}[]
+        m = 1
+        while AA.degree(w) > 0
+            y = AA.gcd(w, c)
+            z = AA.divexact(w, y)
+            if AA.degree(z) > 0
+                d = AA.degree(z)
+                coeffs = Rational{BigInt}[Rational{BigInt}(AA.coeff(z, i)) for i in 0:d]
+                coeffs ./= last(coeffs)
+                push!(out, (coeffs, m))
+            end
+            w = y
+            c = AA.divexact(c, y)
+            m += 1
+        end
+        return out
+    end
+    T = Complex{Rational{BigInt}}
+    f = T[complex(Rational{BigInt}(real(c)), Rational{BigInt}(imag(c))) for c in q]
     f ./= last(f)
     c = _root_gcd(f, _poly_derivative(f))
     w = _root_quotient(f, c)
-    out = Tuple{Vector{T},Int}[]
+    out = Tuple{Vector{T}, Int}[]
     m = 1
     while length(w) > 1
         y = _root_gcd(w, c)

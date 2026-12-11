@@ -55,9 +55,12 @@ function Base.show(io::IO, ::MIME"text/plain", prob::RationalProblem)
                         for (p, m) in zip(poles(prob), pole_orders(prob))], ", "),
               ", ∞ (order ", degree(prob) + 4, ")")
     end
-    print(io, "\n  surface   : ", n_finite_poles(prob) + 1, " boundary circle",
-          n_finite_poles(prob) == 0 ? "" : "s", ", ",
-          sum(m - 2 for m in pole_orders(prob); init = 0) + degree(prob) + 2,
+    n_punc = n_punctures(prob)
+    n_bdy = count(>=(3), pole_orders(prob)) + 1
+    print(io, "\n  surface   : ", n_bdy, " boundary circle",
+          n_bdy == 1 ? "" : "s",
+          n_punc == 0 ? "" : ", $n_punc puncture$(n_punc == 1 ? "" : "s")", ", ",
+          sum(max(m - 2, 0) for m in pole_orders(prob); init = 0) + degree(prob) + 2,
           " marked points")
 end
 

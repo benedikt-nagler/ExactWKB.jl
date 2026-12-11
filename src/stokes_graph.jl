@@ -110,8 +110,8 @@ The Stokes graph of a Schrödinger problem at phase `theta`: its simple
 `turning_points` and the traced `lines`. Query its topology with [`finite_lines`](@ref),
 [`edges`](@ref), [`n_infinite_lines`](@ref) and [`topology_signature`](@ref).
 """
-struct StokesGraph{F}
-    problem::AbstractSchrodingerProblem
+struct StokesGraph{F, P<:AbstractSchrodingerProblem}
+    problem::P
     theta::F
     turning_points::Vector{TurningPoint{F}}
     lines::Vector{StokesLine{F}}
@@ -208,18 +208,19 @@ function _trace_ray(prob, tps::Vector{Complex{F}}, src::Int, k::Int, θ::F;
     zend = pts[end]
     tend = F(sol.t[end])
 
-    if abs(zend) >= F(escape_radius) * (1 - 1e-6)
+    end_tol = max(F(1e-6), sqrt(F(reltol)))
+    if abs(zend) >= F(escape_radius) * (1 - end_tol)
         return pts, :infinity, nothing, tend
     end
     if !isempty(others)
         d, j = findmin([abs(zend - tps[o]) for o in others])
-        if d < F(hit_radius) * (1 + 1e-6)
+        if d < F(hit_radius) * (1 + end_tol)
             return pts, :turning_point, others[j], tend
         end
     end
     if !isempty(pls)
         d, j = findmin([abs(zend - pls[o]) - pole_radii[o] for o in eachindex(pls)])
-        if d < F(1e-6) * pole_radii[j]
+        if d < end_tol * pole_radii[j]
             return pts, :pole, j, tend
         end
     end
@@ -275,15 +276,20 @@ function stokes_graph(prob::AbstractSchrodingerProblem; theta = 0.0,
     pords = pole_orders(prob)
     θ = F(theta)
 
-    # Geometry scale: pairwise spread of the singular points, floored at 1.
+    # Geometry scale: pairwise spread of the singular points, floored at 1,
+    # and minimum separation so seed_radius never overshoots a close neighbor.
     sites = vcat(tps_z, pls)
     scale = one(F)
+    min_gap = F(Inf)
     for i in eachindex(sites), j in (i + 1):length(sites)
-        scale = max(scale, abs(sites[i] - sites[j]))
+        d = abs(sites[i] - sites[j])
+        scale = max(scale, d)
+        d > 0 && (min_gap = min(min_gap, d))
     end
     scale = max(scale, maximum(abs, sites; init = one(F)))
 
-    sr = F(something(seed_radius, 1e-2 * scale))
+    default_sr = isfinite(min_gap) ? min(F(1e-2) * scale, min_gap / 10) : F(1e-2) * scale
+    sr = F(something(seed_radius, default_sr))
     hr = F(something(hit_radius, sr / 20))
     er = F(something(escape_radius, 5 * scale))
     # Each pole gets a circle well inside its distance to the nearest other site.
@@ -346,7 +352,7 @@ function stokes_graph(prob::AbstractSchrodingerProblem; theta = 0.0,
             push!(ls, StokesLine{F}(s, k, pts, ep, tgt, m))
         end
     end
-    StokesGraph{F}(prob, θ, tps_F, ls, pls, pords)
+    StokesGraph{F, typeof(prob)}(prob, θ, tps_F, ls, pls, pords)
 end
 
 # -- topology API ------------------------------------------------------------------

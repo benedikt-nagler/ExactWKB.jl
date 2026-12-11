@@ -40,7 +40,7 @@ using Test
     end
 
     @testset "order-≥2 turning points are traced, not refused" begin
-        # M7a lifted the blanket refusal: an order-m point emits m+2 rays. The error
+        # An order-m point emits m+2 rays instead of being refused. The error
         # type survives for cases genuinely out of scope; what used to throw here now
         # returns a degenerate graph (see the degeneracy testsets below).
         g = stokes_graph(SchrodingerProblem([0, 0, 1]))   # Q = z²

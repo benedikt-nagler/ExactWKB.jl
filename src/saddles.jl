@@ -16,6 +16,11 @@ struct Saddle{F}
     theta::F
 end
 
+Base.:(==)(a::Saddle, b::Saddle) =
+    a.pair == b.pair && a.central_charge == b.central_charge && a.theta == b.theta
+Base.hash(s::Saddle, h::UInt) =
+    hash(s.theta, hash(s.central_charge, hash(s.pair, hash(:Saddle, h))))
+
 pair(s::Saddle) = s.pair
 central_charge(s::Saddle) = s.central_charge
 theta(s::Saddle) = s.theta
@@ -68,13 +73,16 @@ grazes the straight path) and the critical phase `θ_c = arg Z_ij (mod π)`. The
 *candidates* - [`saddles`](@ref) confirms which actually form a finite Stokes line.
 """
 function saddle_candidates(prob::AbstractSchrodingerProblem)
-    tps = simple_turning_points(prob)
-    F = isempty(tps) ? Float64 : real(typeof(float(location(first(tps)))))
-    zs = [location(t) for t in tps]
+    all_tps = turning_points(prob)
+    F = isempty(all_tps) ? Float64 : real(typeof(float(location(first(all_tps)))))
+    all_zs = Complex{F}[Complex{F}(location(t)) for t in all_tps]
+    pls = Complex{F}[Complex{F}(p) for p in poles(prob)]
+    simple_idx = [idx for (idx, t) in enumerate(all_tps) if is_simple(t)]
     out = Saddle{F}[]
-    for i in eachindex(zs), j in (i + 1):length(zs)
-        others = [zs[k] for k in eachindex(zs) if k != i && k != j]
-        path = _saddle_path(prob, complex(zs[i]), complex(zs[j]), others)
+    for a in eachindex(simple_idx), b in (a + 1):length(simple_idx)
+        i, j = simple_idx[a], simple_idx[b]
+        others = vcat([all_zs[k] for k in eachindex(all_zs) if k != i && k != j], pls)
+        path = _saddle_path(prob, all_zs[i], all_zs[j], others)
         half = period_integral(prob, path; closed = false)
         Z = 2 * half
         θc = mod(angle(Z), F(π))
@@ -110,7 +118,17 @@ function saddles(prob::AbstractSchrodingerProblem; verify::Bool = true, tol = 1e
     kept = eltype(cands)[]
     for s in cands
         g = stokes_graph(prob; theta = s.theta, allow_incomplete = true, kwargs...)
-        is_saddle(g, s.pair) && push!(kept, s)
+        matched = is_saddle(g, s.pair)
+        if !matched && tol > 0
+            for δ in (tol, -tol)
+                gδ = stokes_graph(prob; theta = s.theta + δ, allow_incomplete = true, kwargs...)
+                if is_saddle(gδ, s.pair)
+                    matched = true
+                    break
+                end
+            end
+        end
+        matched && push!(kept, s)
     end
     kept
 end
