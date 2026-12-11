@@ -34,33 +34,39 @@ jobs:
             version: nightly
     steps:
       - uses: actions/checkout@v4
-      # ExactWKB is developed against ClusterAlgebras.jl `main`, not its registered
-      # version, so CI checks out the core alongside and develops it by path. The
-      # registered v0.1.1 predates API these tests call. Resurgence.jl is on the
-      # registry at a version that satisfies `[compat]`, so it resolves normally.
+      # ExactWKB is developed against the `main` of ClusterAlgebras.jl and
+      # Resurgence.jl, not their registered versions, so CI checks both out
+      # alongside and develops them by path. The registered v0.1.1 of each
+      # predates API these tests call.
       - uses: actions/checkout@v4
         with:
           repository: benedikt-nagler/ClusterAlgebras.jl
           path: ClusterAlgebras.jl
+      - uses: actions/checkout@v4
+        with:
+          repository: benedikt-nagler/Resurgence.jl
+          path: Resurgence.jl
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
-      # The core goes into the root environment too, not just test/: otherwise
-      # julia-buildpkg resolves it from the registry and the job holds two different
-      # ClusterAlgebras at once. `Registry.update` is load-bearing because
+      # Both go into the root environment too, not just test/: otherwise
+      # julia-buildpkg resolves them from the registry and the job holds two different
+      # copies of a package at once. `Registry.update` is load-bearing because
       # julia-actions/cache restores ~/.julia/registries, which can predate a release
       # that Aqua's own temp environment then fails to resolve.
-      - name: Develop ExactWKB and the unreleased core into both environments
+      - name: Develop ExactWKB and its unreleased dependencies into both environments
         run: |
           julia -e '
             using Pkg
             Pkg.Registry.update()
             Pkg.activate("test")
             Pkg.develop([PackageSpec(path = "ClusterAlgebras.jl"),
+                         PackageSpec(path = "Resurgence.jl"),
                          PackageSpec(path = ".")])
             Pkg.activate(".")
-            Pkg.develop(PackageSpec(path = "ClusterAlgebras.jl"))'
+            Pkg.develop([PackageSpec(path = "ClusterAlgebras.jl"),
+                         PackageSpec(path = "Resurgence.jl")])'
         shell: bash
       - uses: julia-actions/julia-buildpkg@v1
       # Run the test environment prepared above directly, rather than via
