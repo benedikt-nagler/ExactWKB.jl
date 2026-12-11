@@ -7,6 +7,7 @@ one-dimensional Schrödinger problems. Quantization is a bounded numerical appro
 module ExactWKB
 using PrecompileTools: @setup_workload, @compile_workload
 import Resurgence
+import Resurgence: poles, variable
 import ClusterAlgebras
 
 export ExactWKBError, InvalidPotential, UnsupportedTurningPoint, ContourError,

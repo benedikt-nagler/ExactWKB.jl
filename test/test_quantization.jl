@@ -43,7 +43,7 @@ import QuadGK
         # spurious pole on the positive axis - the median sum integrates around it.
         bw = Resurgence.coefficients(FormalSeries(:quartic, 40))
         tail = FormalSeries(Float64.(bw[2:end]), :g; power_offset = 1 // 1)
-        E0 = Float64(bw[1]) + real(median_sum(tail, ħ / 2))
+        E0 = Float64(bw[1]) + real(median_sum(tail, ħ / 2; reduce = true))
         @test Float64(E_wkb) ≈ 2 * ħ * E0 rtol = 1e-6
         # Excited state against independent diagonalization at a looser target.
         E2 = wkb_eigenvalue(SchrodingerProblem([0.0, 0.0, 1.0, 0.0, 1.0]), 2, 0.1;
