@@ -126,17 +126,6 @@ function _quad_order(::Type{F}) where {F<:AbstractFloat}
     clamp(Int(cld(precision(F), 8)), 21, 61)
 end
 
-"""
-    period_integral(prob::AbstractSchrodingerProblem, contour; closed = true) -> Complex
-
-The classical period ``∮ √Q\\,dz`` (``= v_{-1}``) along the piecewise-linear
-`contour` (a vector of complex vertices). With `closed = true` the contour is closed
-back to its first vertex. The `√Q` branch is tracked continuously; a vertex sitting on
-a turning point, or a contour enclosing an odd number of turning points (so `√Q` is
-not single-valued), throws [`ContourError`](@ref). Precision follows the contour's
-float type. `atol` and `rtol` control quadrature only.
-An unmet quadrature error target raises [`ContourError`](@ref).
-"""
 # Prepared contour + branch-tracking table, reusable across orders in voros_symbol.
 struct _PreparedContour{F<:AbstractFloat}
     verts::Vector{Complex{F}}
@@ -234,6 +223,17 @@ function _integrate_segments(seg_integrand, prep::_PreparedContour{F};
     return total_val
 end
 
+"""
+    period_integral(prob::AbstractSchrodingerProblem, contour; closed = true) -> Complex
+
+The classical period ``∮ √Q\\,dz`` (``= v_{-1}``) along the piecewise-linear
+`contour` (a vector of complex vertices). With `closed = true` the contour is closed
+back to its first vertex. The `√Q` branch is tracked continuously; a vertex sitting on
+a turning point, or a contour enclosing an odd number of turning points (so `√Q` is
+not single-valued), throws [`ContourError`](@ref). Precision follows the contour's
+float type. `atol` and `rtol` control quadrature only.
+An unmet quadrature error target raises [`ContourError`](@ref).
+"""
 function period_integral(prob::AbstractSchrodingerProblem, contour::AbstractVector;
                          closed::Bool = true, rtol = nothing, atol = nothing, maxevals::Integer = 10^6)
     prep = _prepare_contour(prob, contour, closed)
