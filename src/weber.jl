@@ -25,7 +25,7 @@ The Weber normal form ``ħ²ψ″ = (z²/4 − E)ψ``, whose two simple turning 
 ``±2√E`` merge at `E = 0`. Pass an exact `E` (`Rational`, `Integer`) to keep the WKB
 recursion exact.
 """
-weber_problem(E) = SchrodingerProblem([zero(E), zero(E), one(E) / 4]; energy = E)
+weber_problem(E) = SchrodingerProblem([zero(E), zero(E), one(E) * (1 // 4)]; energy = E)
 
 """
     weber_voros_series(; order = 9) -> FormalSeries{Rational{BigInt}}
@@ -62,8 +62,12 @@ end
 # How far to walk the recurrence so `x = 1/ν` lands in a Borel-regular sector
 # (ledger item 7): `Re ν ≥ 8` and `|Im ν| ≤ Re ν`.
 function _weber_shift(ν::Number)
+    isfinite(ν) || throw(Resurgence.InvalidArgument("ν must be finite, got $ν"))
     re, im = float(real(ν)), abs(float(imag(ν)))
-    max(0, ceil(Int, max(8 - re, im - re)))
+    k = max(0, ceil(Int, max(8 - re, im - re)))
+    k <= 10_000 || throw(Resurgence.InvalidArgument(
+        "automatic recurrence shift $k exceeds safety limit for ν = $ν; pass shift explicitly"))
+    return k
 end
 
 """
@@ -85,7 +89,12 @@ there the real part is the elementary ``−½\\log(1 + e^{−2π|ε|})``.
 """
 function weber_voros_sum(ν::Number; order::Integer = 9, shift = nothing,
                          pade_order = nothing, rtol = nothing)
+    isfinite(ν) || throw(Resurgence.InvalidArgument("ν must be finite, got $ν"))
     T = Complex{typeof(float(real(ν)))}
+    # Γ(1/2 + ν) has poles at ν = -1/2, -3/2, -5/2, ...
+    if iszero(imag(ν)) && real(ν) < 0 && isinteger(real(ν) + 1 // 2)
+        throw(Resurgence.InvalidArgument("Γ(1/2 + ν) has a pole at ν = $ν"))
+    end
     k = shift === nothing ? _weber_shift(ν) : Int(shift)
     k ≥ 0 || throw(Resurgence.InvalidArgument("shift must be ≥ 0, got $k"))
     νs = T(ν) + k

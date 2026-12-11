@@ -98,7 +98,12 @@ using Resurgence: FormalSeries, coefficients, power_offset, borel, pade
         @test sort(abs.(imag.(ps[1:4])) / (2π))[[1, 3]] ≈ [1.0, 2.0] rtol = 1e-4
     end
 
-
+    @testset "weber_problem exactness and guards" begin
+        wp = weber_problem(1)
+        @test wp isa SchrodingerProblem{Rational{Int}}
+        @test_throws Resurgence.InvalidArgument weber_voros_sum(-0.5)
+        @test_throws Resurgence.InvalidArgument weber_voros_sum(NaN)
+    end
 end
 
 @testset "Weber gamma against a separate Euler integral" begin

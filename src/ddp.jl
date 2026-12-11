@@ -16,7 +16,8 @@ ddp_transform(V::Number, Vp::Number, pairing::Integer) = V * (1 + Vp)^pairing
 
 function _require_decaying(vs::VorosSymbol, theta)
     Z = classical_period(vs)
-    re = real(Z * cis(-theta))
+    T = typeof(real(Z))
+    re = real(Z * cis(-T(theta)))
     # strictly decaying, with a roundoff margin: a marginal Re ≈ 0 means the charge's
     # wall is elsewhere - passing it as the wall symbol of this ray is a usage error
     re < -sqrt(eps(typeof(re))) * (1 + abs(Z)) || throw(Resurgence.InvalidArgument(
@@ -89,8 +90,11 @@ function intersection_pairing(prob::AbstractSchrodingerProblem, c1::AbstractVect
     push!(verts2, verts2[1])
     K1, K2 = length(verts1) - 1, length(verts2) - 1
     atol = max(_period_atol(prob, verts1, F), _period_atol(prob, verts2, F))
-    S1, PA1, UW1, _ = _branch_table(prob, verts1, K1, atol)
-    S2, PA2, UW2, _ = _branch_table(prob, verts2, K2, atol)
+    S1, PA1, UW1, Δ1 = _branch_table(prob, verts1, K1, atol)
+    S2, PA2, UW2, Δ2 = _branch_table(prob, verts2, K2, atol)
+    if isodd(round(Int, Δ1 / (2 * F(π)))) || isodd(round(Int, Δ2 / (2 * F(π))))
+        throw(ContourError("intersection_pairing requires closed contours enclosing an even number of turning points"))
+    end
     tol = sqrt(eps(F))
     total = 0
     for i in 1:K1, j in 1:K2
@@ -100,13 +104,18 @@ function intersection_pairing(prob::AbstractSchrodingerProblem, c1::AbstractVect
         rhs = a2 - a1
         if abs(det) ≤ tol * abs(d1) * abs(d2)
             # (near-)parallel: transversality fails only if the lines also (nearly)
-            # coincide and the segments overlap - reject that; otherwise no crossing.
-            dist = abs(imag(conj(d1) * rhs)) / abs(d1)
-            if dist ≤ tol * (abs(d1) + abs(d2)) &&
-               min(abs(rhs), abs(a2 + d2 - a1), abs(a2 - a1 - d1)) ≤ abs(d1) + abs(d2)
-                throw(ContourError("contours have (nearly) collinear overlapping " *
-                                   "segments near z ≈ $a1; crossings must be " *
-                                   "transversal - re-mesh (change n or margin)"))
+            # coincide and the 1D projections of [a1, a1+d1] and [a2, a2+d2] overlap.
+            d1_abs2 = abs2(d1)
+            dist = abs(imag(conj(d1) * rhs)) / sqrt(d1_abs2)
+            if dist ≤ tol * (abs(d1) + abs(d2))
+                p0 = real(conj(d1) * rhs) / d1_abs2
+                p1 = real(conj(d1) * (a2 + d2 - a1)) / d1_abs2
+                lo, hi = minmax(p0, p1)
+                if hi >= -tol && lo <= 1 + tol
+                    throw(ContourError("contours have (nearly) collinear overlapping " *
+                                       "segments near z ≈ $a1; crossings must be " *
+                                       "transversal - re-mesh (change n or margin)"))
+                end
             end
             continue
         end
@@ -191,10 +200,13 @@ comparisons under the hypotheses of [`verify_ddp`](@ref), not error bounds or
 automatic evidence that a regular saddle exists.
 """
 function verify_ddp_mutation(vsyms::AbstractVector{<:VorosSymbol},
-                             seed::ClusterAlgebras.Seed, k::Integer, ħ::Number;
+                             seed::ClusterAlgebras.AbstractSeed, k::Integer, ħ::Number;
                              theta::Real = 0, order = nothing, tilt::Real = 1 // 100,
                              rtol = nothing)
-    n = seed.quiver.n_mutable
+    seed isa ClusterAlgebras.Seed{ClusterAlgebras.PrincipalCoefficients} ||
+        throw(Resurgence.InvalidArgument("seed must have PrincipalCoefficients (use ddp_seed or extend)"))
+    q = ClusterAlgebras.quiver(seed)
+    n = ClusterAlgebras.n_mutable(q)
     length(vsyms) == n || throw(Resurgence.InvalidArgument(
         "need one Voros symbol per mutable vertex: got $(length(vsyms)) for n = $n"))
     1 ≤ k ≤ n || throw(Resurgence.InvalidArgument("vertex k = $k out of range 1:$n"))
@@ -204,12 +216,22 @@ function verify_ddp_mutation(vsyms::AbstractVector{<:VorosSymbol},
             "mutated seed are rational functions in the *initial* y's"))
     _require_decaying(vsyms[k], theta)
     C = _value_type(ħ)
-    yplus = C[voros_value(v, ħ; theta, side = :plus, order, tilt, rtol) for v in vsyms]
-    yminus = C[voros_value(v, ħ; theta, side = :minus, order, tilt, rtol) for v in vsyms]
-    ymed_k = voros_value(vsyms[k], ħ; theta, side = :median, order, tilt, rtol)
+    yplus = Vector{C}(undef, n)
+    yminus = Vector{C}(undef, n)
+    log_k_med = zero(C)
+    for j in 1:n
+        B, r = _voros_approximant(vsyms[j]; order)
+        lead = C(classical_period(vsyms[j]) / ħ)
+        lp = lead + C(_tail_sum(B, r, ħ; theta, side = :plus, tilt, rtol))
+        lm = lead + C(_tail_sum(B, r, ħ; theta, side = :minus, tilt, rtol))
+        yplus[j] = exp(lp)
+        yminus[j] = exp(lm)
+        j == k && (log_k_med = (lp + lm) / 2)
+    end
+    ymed_k = exp(log_k_med)
     ys = ClusterAlgebras.y_variables(ClusterAlgebras.mutate(seed, k))
     predicted = C[_eval_frac(y, yplus) for y in ys]
-    Bmat = seed.quiver.B
+    Bmat = ClusterAlgebras.exchange_matrix(q)
     measured = C[j == k ? inv(ymed_k) : yminus[j] * ymed_k^max(Bmat[k, j], 0)
                  for j in 1:n]
     residuals = abs.(predicted ./ measured .- 1)

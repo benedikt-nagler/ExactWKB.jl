@@ -67,7 +67,7 @@ function spectral_determinant(prob::SchrodingerProblem, E, ħ;
 end
 
 function _potential_floor(prob::SchrodingerProblem, ::Type{F}) where {F}
-    v = [F(c) for c in prob.v_coeffs]
+    v = [F(real(c)) for c in q_coefficients(with_energy(prob, 0))]
     dv = [k * v[k + 1] for k in 1:(length(v) - 1)]
     crits = length(dv) == 1 ? Complex{F}[] :
             PolynomialRoots.roots(Complex{F}.(dv))
@@ -108,21 +108,39 @@ function _seed_energy(prob::SchrodingerProblem, n, ħ, ::Type{F}) where {F}
             "cannot seed the eigenvalue: no valid spectral-cycle layout above the " *
             "potential floor $floor_E"))
     end
-    J_lo ≥ target && return lo
+    # If the initial probe already overshoots target, shrink δ so [lo, hi] brackets target.
     hi = lo
-    step = max(δ, F(ħ))
-    while true
-        hi += step
-        J_hi = _seed_action(prob, hi, F)
-        if isnan(J_hi)
-            throw(QuantizationError(
-                "seeding left the supported layout at E = $hi before reaching the " *
-                "Bohr–Sommerfeld action $target"))
+    if J_lo ≥ target
+        for _ in 1:60
+            δ /= 4
+            cand = floor_E + δ
+            J_cand = _seed_action(prob, cand, F)
+            isnan(J_cand) && break
+            if J_cand < target
+                lo = cand
+                J_lo = J_cand
+                break
+            else
+                hi = cand
+                J_lo = J_cand
+            end
         end
-        J_hi ≥ target && break
-        step *= 2
-        hi > floor_E + F(10)^9 * (1 + abs(floor_E)) && throw(QuantizationError(
-            "seeding did not reach the Bohr–Sommerfeld action $target"))
+        J_lo ≥ target && return (lo + hi) / 2
+    else
+        step = max(δ, F(ħ))
+        while true
+            hi += step
+            J_hi = _seed_action(prob, hi, F)
+            if isnan(J_hi)
+                throw(QuantizationError(
+                    "seeding left the supported layout at E = $hi before reaching the " *
+                    "Bohr–Sommerfeld action $target"))
+            end
+            J_hi ≥ target && break
+            step *= 2
+            hi > floor_E + F(10)^9 * (1 + abs(floor_E)) && throw(QuantizationError(
+                "seeding did not reach the Bohr–Sommerfeld action $target"))
+        end
     end
     # bisect J(E) = target (J is increasing in E on the supported layout)
     for _ in 1:80
@@ -170,6 +188,7 @@ function wkb_eigenvalue(prob::SchrodingerProblem, n::Integer, ħ;
         imag(z) + 2 * F(pi) * (n + 1//2), imag(dz)
     end
     residual, slope = cond(E)
+    abs(residual) <= tol * 2 * F(pi) * (n + 1) && return E
     for _ in 1:maxiter
         isfinite(residual) && isfinite(slope) && !iszero(slope) ||
             throw(QuantizationError("nonfinite or flat phase condition"))

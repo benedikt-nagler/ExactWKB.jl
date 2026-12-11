@@ -1,7 +1,8 @@
 # DDP-layer oracles. The fixture is the cubic Q = z³ − z (type A₂): turning points
 # −1, 0, 1; the (−1,0) cycle has real central charge (wall at θ_c = 0, the test wall),
-# the (0,1) cycle imaginary Z (wall at θ_c = π/2); the composite (1,3) candidate is not
-# a confirmed saddle - this chamber holds two BPS states, the minimal A₂ chamber.
+# the (0,1) cycle imaginary Z (wall at θ_c = π/2); the two cycles and
+# their pairing are supplied by hand. Nothing here infers a saddle or a BPS spectrum: the
+# layer that classified chambers is archived (archive/2026-10-26-reduction/STATUS.md).
 #
 # Airy (Q = z) cannot pin the jump - it has no closed even-enclosure cycle, so no
 # Voros symbol; its normalization role is carried by Resurgence's Euler/Airy pins,
@@ -108,7 +109,7 @@ import ClusterAlgebras
             [v1, v2], seed, 2, ħ; theta = 0.0)
         # tropical pin: the jump's leading (tropical) part is c-vector mutation
         ms = ClusterAlgebras.mutate(seed, 1)
-        Bmat = seed.quiver.B
+        Bmat = ClusterAlgebras.exchange_matrix(ClusterAlgebras.quiver(seed))
         @test ClusterAlgebras.c_vector(ms, 1) == [-1, 0]
         @test ClusterAlgebras.c_vector(ms, 2) == [max(Bmat[1, 2], 0), 1]
     end
@@ -152,5 +153,11 @@ import ClusterAlgebras
         @test_throws Resurgence.InvalidArgument verify_ddp_mutation([v1, v2], seed, 3, ħ)
         @test_throws Resurgence.InvalidArgument verify_ddp_mutation(
             [v1, v2], ClusterAlgebras.mutate(seed, 1), 1, ħ)
+        # trivial-coefficient seed is refused (PrincipalCoefficients required)
+        @test_throws Resurgence.InvalidArgument verify_ddp_mutation(
+            [v1, v2], ClusterAlgebras.Seed(ClusterAlgebras.Quiver([0 -1; 1 0])), 1, ħ)
+        # odd-enclosure contour is refused in intersection_pairing
+        c_odd = [0.5 - 0.5im, 1.5 - 0.5im, 1.5 + 0.5im, 0.5 + 0.5im]
+        @test_throws ContourError intersection_pairing(prob, c_odd, c1)
     end
 end

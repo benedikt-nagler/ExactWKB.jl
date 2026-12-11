@@ -38,7 +38,7 @@ using QuadGK: quadgk
         @test_throws CoalescentTurningPoints spectral_cycles(dwell, 1.0)
         # E just below the barrier top: two real turning points collide near 0
         @test_throws CoalescentTurningPoints spectral_cycles(dwell, 1.0 - 1e-12)
-        # non-real potential is out of the M5 scope
+        # a non-real potential is outside the supported domain
         @test_throws Resurgence.InvalidArgument spectral_cycles(
             SchrodingerProblem([1.0im, 0.0, 1.0]), 1.0)
     end
