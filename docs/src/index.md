@@ -25,5 +25,5 @@ The Weber routines refer only to the quadratic normal form and its gamma asympto
 Stokes trajectory endpoints use numerical event tolerances and finite integration budgets.
 Incomplete tracing raises `TracingFailed` unless partial output is explicitly requested.
 
-Removed applications are preserved in the repository's `archive/2026-10-26-reduction/`.
-They are experimental and unvalidated, and are excluded from loading, tests and this manual.
+Removed experimental applications from earlier development are excluded from loading,
+tests and this manual.

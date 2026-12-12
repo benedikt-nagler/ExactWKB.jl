@@ -30,5 +30,5 @@ Rational potentials support classical periods and tracing, not the polynomial Ri
 Anharmonic root residuals are not spectral error bounds. Multiple zeros require algebraic evidence.
 
 See the [manual](https://benedikt-nagler.github.io/ExactWKB.jl/) for supported domains.
-Historical applications are [archived](archive/2026-10-26-reduction/STATUS.md) and unvalidated.
+Historical applications from earlier development were removed as unvalidated.
 Related packages: Resurgence.jl and ClusterAlgebras.jl. See [LICENSE](LICENSE).

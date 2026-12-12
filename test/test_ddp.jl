@@ -2,7 +2,7 @@
 # −1, 0, 1; the (−1,0) cycle has real central charge (wall at θ_c = 0, the test wall),
 # the (0,1) cycle imaginary Z (wall at θ_c = π/2); the two cycles and
 # their pairing are supplied by hand. Nothing here infers a saddle or a BPS spectrum: the
-# layer that classified chambers is archived (archive/2026-10-26-reduction/STATUS.md).
+# layer that classified chambers was removed in the 2026-10-26 reduction.
 #
 # Airy (Q = z) cannot pin the jump - it has no closed even-enclosure cycle, so no
 # Voros symbol; its normalization role is carried by Resurgence's Euler/Airy pins,
